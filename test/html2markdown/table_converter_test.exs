@@ -415,4 +415,55 @@ defmodule Html2Markdown.TableConverterTest do
       assert String.contains?(result, "| `:text` | string | text | text |")
     end
   end
+
+  describe "colspan" do
+    test "keeps the cells after a spanning first cell" do
+      html = ~s(<table><tr><th colspan="2">Port</th><td colspan="3">Rotterdam</td></tr></table>)
+
+      assert Html2Markdown.convert(html) ==
+               "| Port | Port | Rotterdam | Rotterdam | Rotterdam |"
+    end
+
+    test "expands a spanning cell in the middle of a row" do
+      html = ~s(<table><tr><td>A</td><td colspan="2">B</td><td>C</td></tr></table>)
+
+      assert Html2Markdown.convert(html) == "| A | B | B | C |"
+    end
+
+    test "treats malformed colspan values as browsers do instead of raising" do
+      html =
+        ~s(<table><tr><td colspan="2 ">A</td></tr>) <>
+          ~s(<tr><td colspan="">B</td><td colspan="abc">C</td></tr></table>)
+
+      assert Html2Markdown.convert(html) == "| A | A |\n| B | C |"
+
+      html = ~s(<table><tr><td colspan="0">A</td><td colspan="3px">B</td></tr></table>)
+
+      assert Html2Markdown.convert(html) == "| A | B | B | B |"
+    end
+  end
+
+  describe "table sections" do
+    test "keeps rows placed directly after a thead" do
+      html =
+        "<table><thead><tr><th>Name</th></tr></thead>" <>
+          "<tr><td>Alice</td></tr><tr><td>Bob</td></tr></table>"
+
+      assert Html2Markdown.convert(html) == "| Name |\n| --- |\n| Alice |\n| Bob |"
+    end
+
+    test "keeps cells placed in a thead without a tr" do
+      html = "<table><thead><td>Report</td></thead><tr><td>Body text</td></tr></table>"
+
+      assert Html2Markdown.convert(html) == "| Report |\n| Body text |"
+    end
+
+    test "keeps tfoot rows" do
+      html =
+        "<table><tbody><tr><td>Row</td></tr></tbody>" <>
+          "<tfoot><tr><td>Total</td></tr></tfoot></table>"
+
+      assert Html2Markdown.convert(html) == "| Row |\n| Total |"
+    end
+  end
 end

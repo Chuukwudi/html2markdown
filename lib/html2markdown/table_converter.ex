@@ -40,56 +40,38 @@ defmodule Html2Markdown.TableConverter do
     "\n" <> table <> "\n"
   end
 
+  # Rows can sit inside <thead>, <tbody> and <tfoot> or directly under <table>, and browsers
+  # render all of them in document order, so every section is flattened in place. Floki does not
+  # insert an implicit <tbody>, so `<thead>...</thead><tr>...</tr>` is common in parsed HTML.
   defp extract_rows(children) do
-    # Check for thead and tbody
-    thead =
-      Enum.find(children, fn
-        {"thead", _, _} -> true
-        _ -> false
-      end)
-
-    tbody =
-      Enum.find(children, fn
-        {"tbody", _, _} -> true
-        _ -> false
-      end)
-
-    case {thead, tbody} do
-      {{"thead", _, thead_rows}, {"tbody", _, tbody_rows}} ->
-        # Combine thead and tbody rows
-        thead_rows ++ tbody_rows
-
-      {nil, {"tbody", _, rows}} ->
-        # Only tbody
-        rows
-
-      {{"thead", _, rows}, nil} ->
-        # Only thead
-        rows
-
-      _ ->
-        # Direct rows (no thead/tbody wrapper)
-        children
-    end
+    children
+    |> Enum.flat_map(fn
+      {section, _, rows} when section in ["thead", "tbody", "tfoot"] -> rows
+      other -> [other]
+    end)
+    |> wrap_stray_cells()
   end
+
+  # Generated HTML (e.g. newsletters) sometimes puts <td>/<th> straight into a section without a
+  # <tr>. Browsers render those cells as a row, so consecutive stray cells are wrapped in one.
+  defp wrap_stray_cells(nodes) do
+    nodes
+    |> Enum.chunk_by(&cell?/1)
+    |> Enum.flat_map(fn [first | _] = chunk ->
+      if cell?(first), do: [{"tr", [], chunk}], else: chunk
+    end)
+  end
+
+  defp cell?({tag, _, _}), do: tag in ["td", "th"]
+  defp cell?(_node), do: false
 
   defp process_table_rows(rows, opts) do
     # Get the number of columns from the first row
     column_count =
       case List.first(rows) do
-        {"tr", _, cells} when is_list(cells) ->
-          Enum.reduce(cells, 0, fn
-            {_, attrs, _}, acc ->
-              colspan = get_colspan(attrs)
-              if colspan > 1, do: acc + colspan, else: acc + 1
-
-            _, acc ->
-              acc + 1
-          end)
-
+        {"tr", _, cells} when is_list(cells) -> row_width(cells)
         # default column count
-        _ ->
-          3
+        _ -> 3
       end
 
     # Check if first row has only th elements (indicating it's a header row)
@@ -123,39 +105,22 @@ defmodule Html2Markdown.TableConverter do
       nil ->
         "|  |"
 
-      {_, attrs, _} ->
-        colspan = get_colspan(attrs)
+      {_, _, _} ->
+        # Every cell is kept; a cell spanning several columns repeats its content once per
+        # spanned column so the row still lines up with the header.
+        cell_contents =
+          Enum.flat_map(cells, fn
+            {_, attrs, _} = cell ->
+              List.duplicate(process_table_cell(cell, opts), get_colspan(attrs))
 
-        processed_cells =
-          if colspan > 1 do
-            {_, _, content} = List.first(cells)
-            cell_content = Converter.process_children(content, opts)
-            # Repeat the content for each column spanned
-            Enum.map_join(1..colspan, " | ", fn _ -> cell_content end)
-          else
-            # Process all cells normally
-            cell_contents = Enum.map(cells, &process_table_cell(&1, opts))
-            # Calculate how many cells were processed
-            cells_count =
-              Enum.reduce(cells, 0, fn
-                {_, cell_attrs, _}, acc ->
-                  cell_colspan = get_colspan(cell_attrs)
-                  if cell_colspan > 1, do: acc + cell_colspan, else: acc + 1
+            other ->
+              [process_table_cell(other, opts)]
+          end)
 
-                _, acc ->
-                  acc + 1
-              end)
+        # Add empty cells if needed to match column count
+        empty_cells = List.duplicate("", max(column_count - length(cell_contents), 0))
 
-            # Add empty cells if needed to match column count
-            if cells_count < column_count do
-              empty_cells = List.duplicate("", column_count - cells_count)
-              Enum.join(cell_contents ++ empty_cells, " | ")
-            else
-              Enum.join(cell_contents, " | ")
-            end
-          end
-
-        "| " <> processed_cells <> " |"
+        "| " <> Enum.join(cell_contents ++ empty_cells, " | ") <> " |"
 
       _ ->
         # Handle non-standard cell format (e.g., plain text)
@@ -180,10 +145,24 @@ defmodule Html2Markdown.TableConverter do
 
   defp process_table_cell(_, _), do: ""
 
+  # Number of columns a row occupies, counting each cell's colspan.
+  defp row_width(cells) do
+    Enum.reduce(cells, 0, fn
+      {_, attrs, _}, acc -> acc + get_colspan(attrs)
+      _, acc -> acc + 1
+    end)
+  end
+
+  # Parses colspan the way browsers do: leading digits are used ("2 " and "3px" are valid), and
+  # anything that is not a positive integer ("", "abc", "0") counts as one column. Values are capped
+  # at 1000 as in the HTML spec. Malformed values occur in real-world HTML (notably email) and
+  # previously raised, failing the whole conversion.
   defp get_colspan(attrs) do
-    case Enum.find(attrs, fn {attr, _} -> attr == "colspan" end) do
-      {"colspan", value} -> String.to_integer(value)
-      _ -> 0
+    with {"colspan", value} <- List.keyfind(attrs, "colspan", 0),
+         {n, _rest} when n > 0 <- Integer.parse(String.trim(value)) do
+      min(n, 1000)
+    else
+      _ -> 1
     end
   end
 
@@ -205,33 +184,9 @@ defmodule Html2Markdown.TableConverter do
 
   defp header_separator({"thead", _, [{"tr", _, cells}]}), do: header_separator({"tr", [], cells})
 
+  # One separator per column the header row spans, so it matches the row above it.
   defp header_separator({"tr", _, cells}) when is_list(cells) do
-    case cells do
-      [] ->
-        "| --- |"
-
-      _ ->
-        case List.first(cells) do
-          nil ->
-            "| --- |"
-
-          {_, attrs, _} ->
-            colspan = get_colspan(attrs)
-
-            separator =
-              if colspan >= 1 do
-                Enum.map_join(1..colspan, " | ", fn _ -> "---" end)
-              else
-                Enum.map_join(cells, " | ", fn _ -> "---" end)
-              end
-
-            "| " <> separator <> " |"
-
-          _ ->
-            # Handle non-standard cell format
-            "| " <> Enum.map_join(cells, " | ", fn _ -> "---" end) <> " |"
-        end
-    end
+    "| " <> Enum.map_join(1..max(row_width(cells), 1), " | ", fn _ -> "---" end) <> " |"
   end
 
   defp header_separator(_), do: "| --- |"

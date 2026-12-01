@@ -500,14 +500,29 @@ defmodule Html2Markdown.Converter do
 
   defp determine_context(_children, context), do: context
 
-  # Process block children with proper spacing between block elements
+  # Process block children with proper spacing between block elements.
+  #
+  # Block containers often hold inline content directly rather than wrapping it in a <p>, e.g.
+  # `<div><b>From:</b> Jane Doe<br><b>Sent:</b> Monday</div>` as written by Outlook and Gmail.
+  # Consecutive inline nodes are therefore joined as one run of text, so they stay on the same
+  # line; only block-level children are separated by blank lines.
   defp process_block_children(children, opts) do
     children
     |> Enum.filter(&ElementTypes.content_node?/1)
-    |> Enum.map(&process_node_to_iolist(&1, opts))
+    |> Enum.chunk_by(&block_node?/1)
+    |> Enum.flat_map(fn [first | _] = nodes ->
+      if block_node?(first) do
+        Enum.map(nodes, &process_node_to_iolist(&1, opts))
+      else
+        [process_inline_children(nodes, opts)]
+      end
+    end)
     |> Enum.reject(&ElementTypes.empty_content?/1)
     |> join_with_block_spacing()
   end
+
+  defp block_node?({tag, _, _}) when is_binary(tag), do: ElementTypes.block_element?(tag)
+  defp block_node?(_node), do: false
 
   # Process inline children with smart spacing (existing logic)
   defp process_inline_children(children, opts) do

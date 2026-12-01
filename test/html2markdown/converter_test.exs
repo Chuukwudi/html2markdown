@@ -399,4 +399,30 @@ defmodule Html2Markdown.ConverterTest do
       assert Converter.process_children([], opts) == ""
     end
   end
+
+  describe "block containers with inline content" do
+    test "keeps inline content directly inside a div on one line" do
+      assert Html2Markdown.convert("<div>Hello <b>world</b> again</div>") ==
+               "Hello **world** again"
+    end
+
+    test "keeps an Outlook-style quoted header together" do
+      html =
+        "<div><b>From:</b>&nbsp;Jane Doe &lt;jane@example.com&gt;<br>" <>
+          "<b>Sent:</b>&nbsp;Monday, 4 May 2026</div>"
+
+      assert Html2Markdown.convert(html) ==
+               "**From:** Jane Doe <jane@example.com>  \n**Sent:** Monday, 4 May 2026"
+    end
+
+    test "separates inline runs from block children with blank lines" do
+      html = "<div>Intro text<p>A paragraph</p>Trailing <i>text</i></div>"
+
+      assert Html2Markdown.convert(html) == "Intro text\n\nA paragraph\n\nTrailing *text*"
+    end
+
+    test "still separates block children with blank lines" do
+      assert Html2Markdown.convert("<div><p>First</p><p>Second</p></div>") == "First\n\nSecond"
+    end
+  end
 end
